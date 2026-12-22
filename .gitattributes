@@ -1,0 +1,5 @@
+# Keep the offline cache and signed release bytes identical across platforms.
+* text=auto eol=lf
+src/features.css -text
+*.ico binary
+*.png binary

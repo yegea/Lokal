@@ -1,0 +1,30 @@
+import {confirmAccess,leaveSection,viewGuard,currentSection} from './access.js';
+import * as store from './store.js';
+import {esc} from './core.js';
+import {dialog,ask} from './dialog.js';
+import {localBackupStatus,saveLocalBackup,restoreLocalCopy} from './local-backup.js';
+let context,busy=false,generation=0,lastConfirmed='',message='Changes save automatically',saveTimer=null,enabled=false;
+const time=iso=>new Date(iso).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Europe/Berlin'});
+function status(text){message=text;renderSaveControls();}
+async function copyToWindows(){await context.waitForWork();await store.waitForWrites();const result=await saveLocalBackup();renderSaveControls();return result;}
+function schedule(){if(!enabled||busy)return;clearTimeout(saveTimer);saveTimer=setTimeout(async()=>{try{const current=await store.exportBackup();if(!current.records.length&&!(current.tombstones||[]).length)return;await copyToWindows();}catch{renderSaveControls();}},1800);}
+export async function saveEverything(){if(busy)return;let browserSaved=false;busy=true;renderSaveControls();try{clearTimeout(saveTimer);await context.beforeSave();await store.waitForWrites();const verified=await store.getState(),point=generation;browserSaved=true;status('Verifying…');const copy=await copyToWindows();lastConfirmed=new Date().toISOString();await store.putSetting('last-confirmed-save',{at:lastConfirmed,records:verified.records.filter(r=>!r.deletedAt).length,windows:copy.available});message=generation===point?'Saved · '+time(lastConfirmed):'Saved with new changes pending';context.toast(copy.available?'Saved and verified in browser and Windows backup.':'Saved and verified in browser. Windows backup disconnected.');await context.reload({render:false});}
+ catch(error){message=browserSaved?'Saved in browser · Windows backup incomplete':'Could not save';context.toast((browserSaved?'Browser data is safe. ':'')+(error.message||'Could not verify save. Drafts are preserved.'),true);}
+ finally{busy=false;renderSaveControls();}}
+export function installSaveControls(options){context=options;
+ document.addEventListener('input',event=>{if(event.target.closest('#search-form,#lock-minutes')||event.target.closest('#finance-filter,#insight-filter'))return;generation++;if(!busy)status('Unsaved changes');});
+ window.addEventListener('lokal:change',()=>{generation++;if(!busy)status('Saved in this browser');schedule();});
+ document.addEventListener('click',async event=>{const button=event.target.closest('[data-action]');if(!button)return;if(button.dataset.action==='save-all'){event.preventDefault();await saveEverything();}else if(button.dataset.action==='restore-local-copy'){event.preventDefault();const choice=document.querySelector('#local-copy-choice')?.value;if(!choice)return;
+ const temporary=currentSection()!=='combined';
+ let stillOpen;
+ try{
+  if(!await confirmAccess())return;
+  stillOpen=viewGuard();
+  const confirmation=await ask('Restore from computer',[{name:'confirmed',label:'Merge this backup into my existing data.',type:'checkbox',value:true}],{submit:'Restore records',intro:'Existing records stay. Review conflicting edits in Settings.'});if(!confirmation?.confirmed||!stillOpen())return;await context.waitForWork();if(!stillOpen())return;await restoreLocalCopy(choice);await context.reload();context.toast('Restored. Check Settings for any conflicts.');schedule();}catch(error){context.toast(error.message,true);}finally{if(temporary&&stillOpen?.())leaveSection();}}});
+ document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveEverything();}});
+}
+export function startSaveControls(){enabled=true;const saved=context.getState().settings['last-confirmed-save'];if(saved?.at){lastConfirmed=saved.at;message='Last verified · '+time(lastConfirmed);}renderSaveControls();schedule();}
+export function renderSaveControls(){if(!context)return;for(const button of document.querySelectorAll('[data-action="save-all"]')){button.disabled=busy;button.setAttribute('aria-busy',String(busy));const label=button.querySelector('.save-label');if(label)label.textContent=busy?'Saving…':'Save';}const node=document.querySelector('#save-status');if(node){node.textContent=busy?'Saving…':message;node.title=message;node.dataset.saved=String(!!lastConfirmed);}
+ const backup=localBackupStatus();if(context.getState().route.name!=='settings')return;const main=document.querySelector('main');if(!main)return;const currentChoice=document.querySelector('#local-copy-choice')?.value;
+ const html=`<section class="panel local-backup-panel"><div class="panel-head"><h2>Windows backup</h2><button class="btn primary" data-action="save-all" ${busy?'disabled':''}><span class="save-label">${busy?'Saving…':'Save'}</span></button></div><p>${backup.available?'Records are also saved in a private Windows file. Updates preserve your data.':'Windows backup offline. Local storage works. Start with the latest Windows launcher to reconnect.'}</p>${backup.savedAt?`<p>Last Windows copy ${esc(new Date(backup.savedAt).toLocaleString('en-GB',{timeZone:'Europe/Berlin'}))}</p>`:''}${backup.lastProblem?`<div class="notice warning">Windows backup failed · ${esc(backup.lastProblem)}</div>`:''}${backup.copies.length?`<label class="field">Workspaces on this computer<select id="local-copy-choice">${backup.copies.map((c,i)=>`<option value="${esc(c.id)}" ${currentChoice===c.id?'selected':''}>${c.id===store.deviceId?'This window':'Workspace '+(i+1)} · ${c.records} records · ${c.files} files · ${esc(new Date(c.savedAt).toLocaleString('en-GB',{timeZone:'Europe/Berlin'}))}</option>`).join('')}</select></label><div class="actions" style="margin-top:14px"><button class="btn" data-action="restore-local-copy">Restore from computer</button></div>`:''}<p class="subtle">This copy protects your Windows data. Use device transfers for your phone.</p></section>`;
+ const panel=main.querySelector('.local-backup-panel');if(panel)panel.outerHTML=html;else main.insertAdjacentHTML('afterbegin',html);}

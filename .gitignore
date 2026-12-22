@@ -1,0 +1,36 @@
+node_modules/
+.env*
+!.env.example
+certs/
+test-results/
+*.log
+.local/
+
+# This Windows installation, private project files and generated packages
+/AGENTS.md
+/data/
+/outputs/
+/.openai/
+/.codex/
+/Lokal-Windows.base
+/lokal-release.pub
+*.update
+*.dpapi
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Exports, backups and local databases
+*.lokal
+lokal-*.json
+replica-*.json
+*.zip
+*.tar.gz
+*.csv
+*.xlsx
+*.xlsm
+*.xls
+*.sqlite*
+*.db
+*.db-*

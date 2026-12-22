@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp} from 'node:fs/promises';
+import {join} from 'node:path';
+import {makeReport,scoreJob,validateProfile} from '../src/radar-core.js';
+import {publishPreferences,runDaily,inbox,normalizePreferences} from '../scripts/radar.mjs';
+const day='2026-12-15';
+const profile={name:'Trial',required:'Python',preferred:'Robotics',roles:'Working student',location:'Aachen',exclude:'Senior',urls:'https://example.org/jobs\nhttps://example.com/careers'};
+const job={title:'Werkstudent Automatisierung',location:'Aachen',company:'Test',description:'Python',url:'https://example.org/1?utm_source=alert'};
+const results={jobs:[job,{...job,url:'https://example.com/1'},{...job,title:'Other',url:'https://example.org/2'},{...job,url:'https://example.org/3',deadline:'2026-01-15'}],coverage:[{url:'https://example.org/jobs',status:'checked'}]};
+const annotations=[{url:job.url},{url:'https://example.com/1'},{url:'https://example.org/3'}];
+test('Radar keeps related German titles, uncertain results, exclusions and independent source coverage',()=>{
+ const score=scoreJob(job,profile);assert.equal(score.similar.length,2);assert.equal(score.band,'Strong matches');
+ assert.equal(scoreJob({...job,description:''},profile).band,'Check details');
+ assert.equal(scoreJob({...job,title:'Senior'},profile).band,'Excluded');
+ const report=makeReport(profile,results,annotations,day);
+ assert.equal(report.jobs.length,1);assert.equal(report.jobs[0].links.length,2);assert.equal(report.merged,1);
+ assert.equal(report.skipped,2);assert.equal(report.coverage[0].status,'checked');assert.equal(report.coverage[1].status,'partial');
+ assert.equal(report.jobs[0].links[0],'https://example.org/1');
+});
+test('Job profiles reject private URLs, strip sensitive fields and require criteria',()=>{
+ for(const bad of ['file:///private','https://127.0.0.1/','https://user:pass@example.org/','https://example.org?token=abc'])assert.throws(()=>validateProfile({...profile,urls:bad}));
+ assert.throws(()=>validateProfile({name:'x',urls:profile.urls}));
+ const payload=normalizePreferences({deviceId:'dev',profiles:[{id:'p',revision:'r',fields:{...profile,cv:'hidden',password:'hidden'}}]});
+ assert.doesNotMatch(JSON.stringify(payload),/hidden/);
+});
+test('Daily radar searches explicitly enabled profiles once, is device-specific and retries after a failure',async()=>{
+ const folder=await mkdtemp(join('.local','radar-test-'));
+ let calls=0;
+ const provider={run:async data=>{assert.equal(data.web,true);calls++;if(calls===1)throw Error('offline');return {output:[{content:[{type:'output_text',text:JSON.stringify(results),annotations}]}]};}};
+ await runDaily(folder,provider,day);assert.equal(calls,0);
+ await publishPreferences(folder,{deviceId:'one',profiles:[{id:'profile',revision:'test',fields:profile}]});
+ assert.equal((await runDaily(folder,provider,day)).failed,1);
+ assert.equal((await inbox(folder,'one')).length,0);
+ assert.equal((await runDaily(folder,provider,day)).ready,1);
+ assert.equal((await runDaily(folder,provider,day)).skipped,1);
+ assert.equal((await inbox(folder,'one')).length,1);assert.equal((await inbox(folder,'two')).length,0);
+ await publishPreferences(folder,{deviceId:'one',profiles:[]});await runDaily(folder,provider,'2026-12-16');
+ assert.equal(calls,2);
+});

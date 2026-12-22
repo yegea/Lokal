@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#173f37">
+  <meta name="description" content="Your projects, notes and daily life in one private workspace.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="referrer" content="no-referrer">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./assets/icon-192.png">
+  <link rel="stylesheet" href="./app.css">
+  <title>Lokal — Personal workspace</title>
+  <link rel="stylesheet" href="./src/workspace.css">
+  <link rel="stylesheet" href="./src/family.css">
+  <link rel="stylesheet" href="./src/access.css">
+  <link rel="stylesheet" href="./src/radar.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div id="app"><div class="boot"><span class="brand-mark">L</span><p>Opening workspace…</p></div></div>
+  <dialog id="editor" aria-labelledby="dialog-title"></dialog>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <noscript>Enable JavaScript to use Lokal.</noscript>
+  <script type="module" src="./src/boot.js?locks=2"></script>
+</body>
+</html>

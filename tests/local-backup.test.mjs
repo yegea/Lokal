@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,mkdir} from 'node:fs/promises';
+import {resolve,join} from 'node:path';
+import {createServer} from 'node:http';
+import {LocalBackupRepository,createLocalBackupHandler} from '../local-backup-server.mjs';
+const folder=async()=>{await mkdir(resolve('.local'),{recursive:true});return mkdtemp(resolve('.local','backup-test-'));};
+const record=(id,version=1)=>({id,type:'note',title:'Not '+id,body:'Korunacak içerik',clock:{device:version},revision:id+'-'+version,createdAt:'2026-11-15T08:00:00Z',updatedAt:'2026-11-15T08:00:00Z'});
+const backup=(records,deviceId='device-a')=>({format:'lokal-backup',schema:1,deviceId,records,files:[],revisions:[],conflicts:[],settings:[],tombstones:[]});
+test('Windows backups reopen and atomic updates preserve the previous version',async()=>{const repo=new LocalBackupRepository(await folder());const first=await repo.save('device-a',backup([record('a')]),'');const next=backup([record('a',2)]);next.revisions=[{...record('a'),id:'a-1',recordId:'a'}];await repo.save('device-a',next,first.version);const reopened=new LocalBackupRepository(repo.directory);assert.equal((await reopened.read('device-a')).snapshot.records[0].revision,'a-2');assert.equal((await reopened.read('device-a',{previous:true})).snapshot.records[0].revision,'a-1');});
+test('Empty, stale and competing backups cannot overwrite active Windows data',async()=>{const repo=new LocalBackupRepository(await folder()),first=await repo.save('device-a',backup([record('a',2)]));await assert.rejects(repo.save('device-a',backup([]),first.version),/Some records/);await assert.rejects(repo.save('device-a',backup([record('a')]),first.version),/older records/);await assert.rejects(repo.save('device-a',backup([record('a',3)]),'wrong'),/newer backup/);assert.equal((await repo.read('device-a')).version,first.version);});
+test('Permanent deletion removes old content and files from recovery copies',async()=>{const repo=new LocalBackupRepository(await folder()),a=backup([record('private')]);a.files=[{id:'file',recordId:'private',data:'c2VjcmV0',name:'private.txt'}];const saved=await repo.save('device-a',a);const second=backup([record('private')],'device-b');second.files=a.files;await repo.save('device-b',second);const gone=backup([]);gone.tombstones=[{id:'private',purgedAt:new Date().toISOString()}];await repo.save('device-a',gone,saved.version);for(const id of ['device-a','device-b']){const snap=(await repo.read(id)).snapshot;assert.equal(snap.records.length,0);assert.equal(snap.files.length,0);const text=await readFile(repo.path(id),'utf8');assert(!text.includes('Korunacak içerik'));assert(!text.includes('c2VjcmV0'));}const previous=await repo.read('device-a',{previous:true});assert.equal(previous.snapshot.records.length,0);});
+test('Separate devices preserve file contents and separate backups',async()=>{const repo=new LocalBackupRepository(await folder()),a=backup([record('a')]);a.files=[{id:'file',recordId:'a',name:'not.txt',data:'aGVsbG8='}];const saved=await repo.save('device-a',a);const meta=structuredClone(a);delete meta.files[0].data;await repo.save('device-a',meta,saved.version);await repo.save('device-b',backup([record('b')],'device-b'));assert.equal((await repo.list()).length,2);assert.equal((await repo.read('device-a')).snapshot.files[0].data,'aGVsbG8=');});
+test('Backup requests require a session, same origin and valid device ID',async()=>{const handler=createLocalBackupHandler({directory:await folder()}),server=createServer((req,res)=>handler(req,res,new URL(req.url,'http://localhost')));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;try{assert.equal((await fetch(origin+'/api/local-backup/session',{headers:{Origin:'https://example.org'}})).status,403);assert.equal((await fetch(origin+'/api/local-backup/snapshots')).status,403);const {token}=await(await fetch(origin+'/api/local-backup/session')).json();const headers={'X-Lokal-Token':token,'Content-Type':'application/json'};const r=await fetch(origin+'/api/local-backup/snapshots/device-a',{method:'PUT',headers,body:JSON.stringify({snapshot:backup([record('a')]),expectedVersion:''})});assert.equal(r.status,200);const loaded=await(await fetch(origin+'/api/local-backup/snapshots/device-a',{headers})).json();assert.equal(loaded.snapshot.records[0].id,'a');assert.equal((await fetch(origin+'/api/local-backup/snapshots',{headers:{...headers,Origin:'https://example.org'}})).status,403);}finally{await new Promise(resolve=>server.close(resolve));}});
+
+test('A save before Documents recovery preserves hidden data without rolling back ordinary edits',async()=>{
+ const repo=new LocalBackupRepository(await folder());
+ const doc={...record('private'),area:'archive'};
+ const original=backup([record('project'),doc]);
+ original.files.push({id:'docfile',recordId:'private',data:'YQ=='});
+ original.revisions.push({id:'earlier',recordId:'private',title:'Previous note'});
+ original.conflicts.push({id:'review',recordId:'private'});
+ const saved=await repo.save('device-a',original);
+ const unsynced=backup([record('project',2)]);
+ const updated=await repo.save('device-a',unsynced,saved.version,true);
+ const {snapshot}=await repo.read('device-a');
+ assert.deepEqual(snapshot.records,[record('project',2),doc]);
+ for(const key of ['files','revisions','conflicts'])assert.deepEqual(snapshot[key],original[key]);
+ await assert.rejects(repo.save('device-a',backup([]),updated.version,true),/Some records/);
+});
